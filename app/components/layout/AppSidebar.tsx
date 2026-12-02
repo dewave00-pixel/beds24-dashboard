@@ -53,6 +53,12 @@ const MENU_ITEMS: MenuItem[] = [
         roles: ['admin'],
     },
     {
+        name: '프로모션/광고',
+        href: '/promotions',
+        icon: '📣',
+        roles: ['admin'],
+    },
+    {
         name: '청소 배정',
         href: '/cleaning',
         icon: '🧹',
