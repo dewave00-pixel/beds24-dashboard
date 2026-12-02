@@ -57,10 +57,16 @@ export interface CheckinGuestDetails {
     luggageTime?: string;
     luggageStorageTime?: string;
     luggageCount?: number;
+    passportPaths?: string[];
+    passportVerified?: boolean;
+    passportDocumentType?: 'passport' | 'korean_id';
     submittedAt?: string;
 }
 
-function renderCheckinDetailsBadges(details: CheckinGuestDetails) {
+function renderCheckinDetailsBadges(
+    details: CheckinGuestDetails,
+    onOpenPassport?: () => void
+) {
     const flightArrival = details.flightArrivalTime || details.airportArrivalTime;
     const flightDep = details.flightDepartureTime;
     const hasLuggage = details.hasLuggageStorage ?? details.luggageRequested;
@@ -124,6 +130,17 @@ function renderCheckinDetailsBadges(details: CheckinGuestDetails) {
                     🚪 퇴실예정 {details.estimatedCheckoutTime}
                 </span>
             )}
+
+            {/* 7. 대표자 여권 / 신분증 확인 버튼 (Private Signed URL 열람) */}
+            {Array.isArray(details.passportPaths) && details.passportPaths.length > 0 && onOpenPassport && (
+                <button
+                    type="button"
+                    onClick={onOpenPassport}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-black bg-teal-50 hover:bg-teal-100 dark:bg-teal-950/60 dark:hover:bg-teal-900/60 text-teal-700 dark:text-teal-300 border border-teal-300 dark:border-teal-700 cursor-pointer transition"
+                >
+                    🪪 {details.passportDocumentType === 'korean_id' ? '신분증 확인' : '여권 확인'}
+                </button>
+            )}
         </div>
     );
 }
@@ -186,6 +203,82 @@ export default function CheckinManagementPage() {
     const [careStats, setCareStats] = useState<CareStats | null>(null);
     const [careLoading, setCareLoading] = useState<boolean>(false);
     const [selectedCareSurvey, setSelectedCareSurvey] = useState<GuestCareItem | null>(null);
+
+    // 대표자 여권/신분증 열람 모달 상태 (3분 임시 Signed URL)
+    const [passportModal, setPassportModal] = useState<{
+        bookingId: number;
+        guestName: string;
+        propertyName: string;
+        unitName: string;
+    } | null>(null);
+    const [passportLoading, setPassportLoading] = useState(false);
+    const [passportImages, setPassportImages] = useState<Array<{ path: string; signedUrl: string }>>([]);
+    const [passportDocType, setPassportDocType] = useState<string | null>(null);
+    const [passportCheckOut, setPassportCheckOut] = useState<string | null>(null);
+    const [passportError, setPassportError] = useState<string | null>(null);
+    const [passportDeleting, setPassportDeleting] = useState(false);
+
+    const openPassportModal = useCallback(async (item: TodayArrivalItem) => {
+        setPassportModal({
+            bookingId: item.bookingId,
+            guestName: item.guestName,
+            propertyName: item.propertyName,
+            unitName: item.unitName,
+        });
+        setPassportLoading(true);
+        setPassportImages([]);
+        setPassportError(null);
+        setPassportDocType(null);
+        setPassportCheckOut(null);
+
+        try {
+            const res = await fetch(`/api/checkin/passport?bookingId=${item.bookingId}`);
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                setPassportError(data?.message || '이미지를 불러오지 못했습니다.');
+                return;
+            }
+            setPassportImages(Array.isArray(data.images) ? data.images : []);
+            setPassportDocType(data.documentType || null);
+            setPassportCheckOut(data.checkOut || null);
+        } catch {
+            setPassportError('네트워크 오류로 이미지를 불러오지 못했습니다.');
+        } finally {
+            setPassportLoading(false);
+        }
+    }, []);
+
+    const handleDeletePassport = useCallback(async (bookingId: number) => {
+        if (!window.confirm('이 예약의 여권/신분증 사진을 즉시 영구 삭제하시겠습니까?')) {
+            return;
+        }
+        setPassportDeleting(true);
+        try {
+            const res = await fetch('/api/checkin/passport', {
+                method: 'DELETE',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ bookingId }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                alert(data?.message || '삭제에 실패했습니다.');
+                return;
+            }
+            setPassportImages([]);
+            setTodayArrivals((prev) =>
+                prev.map((row) =>
+                    row.bookingId === bookingId && row.checkinDetails
+                        ? { ...row, checkinDetails: { ...row.checkinDetails, passportPaths: [] } }
+                        : row
+                )
+            );
+            setPassportModal(null);
+        } catch {
+            alert('삭제 요청 중 오류가 발생했습니다.');
+        } finally {
+            setPassportDeleting(false);
+        }
+    }, []);
     const [careCategoryFilter, setCareCategoryFilter] = useState<string>('ALL'); // 'ALL' | 'cleanliness' | 'facility' | 'environment' | 'comment'
 
     // 필터 및 탭 상태
@@ -1103,7 +1196,7 @@ export default function CheckinManagementPage() {
                                                             <div className="text-[11px] text-gray-400 dark:text-slate-500 font-medium">
                                                                 예약 ID: #{item.bookingId}
                                                             </div>
-                                                            {item.checkinDetails && renderCheckinDetailsBadges(item.checkinDetails)}
+                                                            {item.checkinDetails && renderCheckinDetailsBadges(item.checkinDetails, () => openPassportModal(item))}
                                                         </td>
 
                                                         {/* 채널 / 인원 */}
@@ -1222,7 +1315,7 @@ export default function CheckinManagementPage() {
                                                         <span className="text-[11px] text-gray-400 dark:text-slate-500">
                                                             #{item.bookingId} · {item.channel} · {item.numGuests}인
                                                         </span>
-                                                        {item.checkinDetails && renderCheckinDetailsBadges(item.checkinDetails)}
+                                                        {item.checkinDetails && renderCheckinDetailsBadges(item.checkinDetails, () => openPassportModal(item))}
                                                     </div>
 
                                                     <div className="text-right shrink-0 flex flex-col items-end gap-1">
@@ -1995,6 +2088,91 @@ export default function CheckinManagementPage() {
                                 type="button"
                                 onClick={() => setSelectedCareSurvey(null)}
                                 className="px-4 py-2 bg-gray-900 hover:bg-gray-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white dark:text-slate-200 border border-transparent dark:border-slate-700 rounded-xl text-xs font-black transition cursor-pointer"
+                            >
+                                닫기
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* 대표자 여권 / 신분증 임시 열람 모달 (3분 Signed URL) */}
+            {passportModal && (
+                <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-5 shadow-2xl border border-gray-200 dark:border-slate-800 space-y-4 max-h-[90vh] overflow-y-auto">
+                        <div className="flex items-center justify-between border-b border-gray-100 dark:border-slate-800 pb-3">
+                            <div>
+                                <h3 className="text-sm sm:text-base font-black text-gray-900 dark:text-slate-100 flex items-center gap-1.5">
+                                    <span>🪪</span>
+                                    <span>
+                                        {passportDocType === 'korean_id' ? '대표자 신분증 확인' : '대표자 여권 확인'}
+                                    </span>
+                                </h3>
+                                <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5">
+                                    {passportModal.guestName} · {passportModal.propertyName} {passportModal.unitName} (#{passportModal.bookingId})
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setPassportModal(null)}
+                                className="text-gray-400 hover:text-gray-600 dark:hover:text-slate-200 font-black text-sm cursor-pointer p-1"
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        <div className="p-2.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-[11px] text-teal-800 dark:text-teal-300 font-bold leading-relaxed">
+                            🔒 보안을 위해 3분간만 유효한 임시 열람 링크로 표시됩니다. 체크아웃{passportCheckOut ? ` (${passportCheckOut})` : ''} 기준 30일 보관 후 파기 대상입니다.
+                        </div>
+
+                        {passportLoading ? (
+                            <div className="py-12 text-center text-xs font-bold text-gray-500 dark:text-slate-400">
+                                이미지를 안전하게 불러오는 중...
+                            </div>
+                        ) : passportError ? (
+                            <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
+                                {passportError}
+                            </div>
+                        ) : passportImages.length === 0 ? (
+                            <div className="py-10 text-center text-xs font-bold text-gray-400 dark:text-slate-500">
+                                보관된 여권/신분증 이미지가 없거나 이미 파기되었습니다.
+                            </div>
+                        ) : (
+                            <div className="space-y-3">
+                                {passportImages.map((img, idx) => (
+                                    <div
+                                        key={img.path}
+                                        className="rounded-xl overflow-hidden border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-950 flex items-center justify-center"
+                                    >
+                                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                                        <img
+                                            src={img.signedUrl}
+                                            alt={`Guest ID ${idx + 1}`}
+                                            className="max-h-[55vh] w-auto object-contain"
+                                        />
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        <div className="pt-2 flex items-center justify-between border-t border-gray-100 dark:border-slate-800">
+                            {passportImages.length > 0 ? (
+                                <button
+                                    type="button"
+                                    disabled={passportDeleting}
+                                    onClick={() => handleDeletePassport(passportModal.bookingId)}
+                                    className="px-3 py-2 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                                >
+                                    {passportDeleting ? '파기 중...' : '🗑️ 즉시 파기(삭제)'}
+                                </button>
+                            ) : (
+                                <div />
+                            )}
+
+                            <button
+                                type="button"
+                                onClick={() => setPassportModal(null)}
+                                className="px-4 py-2 bg-gray-900 hover:bg-gray-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white dark:text-slate-200 rounded-xl text-xs font-black transition cursor-pointer"
                             >
                                 닫기
                             </button>
