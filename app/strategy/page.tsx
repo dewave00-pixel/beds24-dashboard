@@ -3,6 +3,7 @@
 export const dynamic = 'force-dynamic';
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import '../dashboard.css';
 import { Booking } from '../types';
@@ -15,9 +16,15 @@ import {
     generateStrategyRecommendations,
     StrategyRecommendation,
 } from '../utils/strategyAnalytics';
+import {
+    formatCampaignBadgeText,
+    getChannelDisplayName,
+    isCampaignActiveOnDate,
+} from '../utils/promotionAnalytics';
 import AppSidebar from '../components/layout/AppSidebar';
 import type { StrategyEventItem, StrategySourceType } from '../api/strategy/route';
 import type { OperatingExpenseItem } from '../api/expenses/route';
+import type { PromoAdCampaignItem } from '../api/promotions/route';
 
 interface SnapshotSummaryRow {
     snapshot_date: string;
@@ -116,6 +123,7 @@ export default function StrategyPage() {
     const [snapshotDates, setSnapshotDates] = useState<{ date: string; count: number }[]>([]);
     const [latestSnapshots, setLatestSnapshots] = useState<SnapshotSummaryRow[]>([]);
     const [snapshotTableReady, setSnapshotTableReady] = useState<boolean>(true);
+    const [promoCampaigns, setPromoCampaigns] = useState<PromoAdCampaignItem[]>([]);
 
     const [loading, setLoading] = useState<boolean>(true);
     const [saving, setSaving] = useState<boolean>(false);
@@ -147,23 +155,28 @@ export default function StrategyPage() {
         setLoading(true);
         setError(null);
         try {
-            const [bookRes, stgRes, expRes, snapRes] = await Promise.all([
+            const [bookRes, stgRes, expRes, snapRes, promoRes] = await Promise.all([
                 fetch('/api/reservations?scope=analytics', { cache: 'no-store' }),
                 fetch('/api/strategy', { cache: 'no-store' }),
                 fetch('/api/expenses', { cache: 'no-store' }),
                 fetch('/api/strategy/snapshot', { cache: 'no-store' }),
+                fetch('/api/promotions', { cache: 'no-store' }),
             ]);
 
-            const [bookData, stgData, expData, snapData] = await Promise.all([
+            const [bookData, stgData, expData, snapData, promoData] = await Promise.all([
                 bookRes.json(),
                 stgRes.json(),
                 expRes.json().catch(() => ({ success: false })),
                 snapRes.json().catch(() => ({ success: false })),
+                promoRes.json().catch(() => ({ success: false })),
             ]);
 
             if (bookData.success && Array.isArray(bookData.data)) setBookings(bookData.data);
             if (stgData.success && Array.isArray(stgData.data)) setEvents(stgData.data);
             if (expData.success && Array.isArray(expData.data)) setExpenses(expData.data);
+            if (promoData.success && Array.isArray(promoData.campaigns)) {
+                setPromoCampaigns(promoData.campaigns);
+            }
 
             if (snapData.success) {
                 setSnapshotTableReady(Boolean(snapData.tableReady));
@@ -398,6 +411,56 @@ export default function StrategyPage() {
                         <StrategySkeleton />
                     ) : (
                         <>
+
+                    {/* 0. 프로모션/유료광고 탭 연동 요약 (메인 관리: /promotions) */}
+                    {(() => {
+                        const activeToday = promoCampaigns.filter((c) => isCampaignActiveOnDate(c, todayStr));
+                        const activePromos = activeToday.filter((c) => c.campaignKind === 'promotion');
+                        const activeAds = activeToday.filter((c) => c.campaignKind === 'ad');
+                        return (
+                            <section className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 md:p-4 shadow-xs flex flex-col gap-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-base">📣</span>
+                                        <h2 className="text-xs md:text-sm font-extrabold text-gray-900 dark:text-slate-100">
+                                            진행 중인 프로모션 · 유료광고 연동 현황
+                                        </h2>
+                                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                                            프로모션 {activePromos.length}건 · 광고 {activeAds.length}건
+                                        </span>
+                                    </div>
+                                    <Link
+                                        href="/promotions"
+                                        className="px-2.5 py-1 rounded-lg text-[11px] font-black bg-orange-600 hover:bg-orange-700 text-white transition"
+                                    >
+                                        📣 프로모션/광고 탭에서 관리·분석 ›
+                                    </Link>
+                                </div>
+                                {activeToday.length > 0 ? (
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {activeToday.slice(0, 8).map((c) => (
+                                            <Link
+                                                key={c.id}
+                                                href="/promotions"
+                                                className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition ${
+                                                    c.campaignKind === 'promotion'
+                                                        ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 border-blue-200 dark:border-blue-800'
+                                                        : 'bg-orange-50 dark:bg-orange-950/50 text-orange-800 dark:text-orange-200 border-orange-200 dark:border-orange-800'
+                                                }`}
+                                            >
+                                                [{c.propertyName === 'all' ? '전체' : c.propertyName} ·{' '}
+                                                {getChannelDisplayName(c.apiSourceId)}] {formatCampaignBadgeText(c)} ({c.title})
+                                            </Link>
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                                        현재 등록된 활성 프로모션·유료광고가 없습니다. <strong className="text-gray-700 dark:text-slate-200">프로모션/광고</strong> 탭에서 캠페인을 등록하면 이곳에도 자동 연동됩니다.
+                                    </p>
+                                )}
+                            </section>
+                        );
+                    })()}
 
                     {/* 1. 데이터 기반 자동 개선 제안 */}
                     <section className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 md:p-5 shadow-xs flex flex-col gap-3">
