@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getValidBeds24Token } from '@/app/utils/beds24Client';
 import { upsertBookingsToSupabase, deleteBookingFromSupabase } from '@/app/utils/bookingSync';
-import { captureDailyInventorySnapshot } from '@/app/utils/inventorySnapshot';
+import {
+    captureDailyInventorySnapshot,
+    captureDailyInventorySnapshotIfNeeded,
+} from '@/app/utils/inventorySnapshot';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60; // ⚡ 서버리스 타임아웃 방지 (최대 60초)
@@ -29,7 +32,9 @@ export async function GET(request: Request) {
         // 🛡️ 시간 경계 누락 방지 안전 버퍼: 요청 분에 5분을 더해 오버랩 조회 (Supabase upsert는 멱등 처리되므로 안전)
         const effectiveMinutes = Math.min(1440, requestedMinutes + 5);
 
-        const isVercelCron = request.headers.get('x-vercel-cron') !== null;
+        const userAgent = (request.headers.get('user-agent') || '').toLowerCase();
+        const isVercelCron =
+            request.headers.get('x-vercel-cron') !== null || userAgent.includes('vercel-cron');
         const nowMs = Date.now();
 
         if (!isVercelCron && !forceSync && nowMs - lastIncrementalSyncAt < SERVER_SYNC_COOLDOWN_MS) {
@@ -143,11 +148,24 @@ export async function GET(request: Request) {
             lastIncrementalSyncAt = Date.now();
         }
 
-        // 일일 Vercel Cron 실행 시 향후 90일치 가격/최소박수 스냅샷도 함께 적재
-        let snapshotSummary: { success: boolean; rowCount: number } | undefined;
+        // 일일 Vercel Cron 실행 시(또는 오늘자 스냅샷이 아직 없는 첫 증분 동기화 시) 향후 90일치 가격/최소박수 스냅샷 적재 및 변동 자동 기록
+        let snapshotSummary: { success: boolean; rowCount: number; autoRecordedEvent?: boolean } | undefined;
         if (isVercelCron) {
             const snap = await captureDailyInventorySnapshot(90);
-            snapshotSummary = { success: snap.success, rowCount: snap.rowCount };
+            snapshotSummary = {
+                success: snap.success,
+                rowCount: snap.rowCount,
+                autoRecordedEvent: snap.autoRecordedEvent,
+            };
+        } else {
+            const snapIfNeeded = await captureDailyInventorySnapshotIfNeeded(90);
+            if (!snapIfNeeded.skipped && 'success' in snapIfNeeded) {
+                snapshotSummary = {
+                    success: Boolean(snapIfNeeded.success),
+                    rowCount: Number(snapIfNeeded.rowCount) || 0,
+                    autoRecordedEvent: Boolean(snapIfNeeded.autoRecordedEvent),
+                };
+            }
         }
 
         return NextResponse.json({
