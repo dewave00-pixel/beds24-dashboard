@@ -11,6 +11,63 @@ import type { PromoAdCampaignItem } from '../api/promotions/route';
 
 export type MetricBasisMode = 'booking' | 'stay';
 export type CompareWindowOption = '14d' | '30d' | 'all';
+export type StackingMode = 'non_stackable' | 'stackable';
+
+export interface StackingRuleInfo {
+    mode: StackingMode;
+    effectiveOverridePct: number | null; // 지니어스 중복 등 OTA 콘솔 명시 실효 할인율
+    label: string;
+}
+
+/**
+ * 캠페인 note에서 중복 적용 규칙([중복:가능] / [중복:단독]) 및 명시적 실효 할인율([실효할인:49.6%]) 파싱
+ */
+export function parseStackingRule(note?: string | null): StackingRuleInfo {
+    const raw = note || '';
+    const isStackable = raw.includes('[중복:가능]');
+    const overrideMatch = raw.match(/\[실효할인:([0-9.]+)%\]/);
+    const effectiveOverridePct = overrideMatch ? parseFloat(overrideMatch[1]) : null;
+    return {
+        mode: isStackable ? 'stackable' : 'non_stackable',
+        effectiveOverridePct: Number.isFinite(effectiveOverridePct) ? effectiveOverridePct : null,
+        label: isStackable ? '중복 가능' : '단독(비중복)',
+    };
+}
+
+/**
+ * 동일 OTA 채널 내 활성 프로모션들의 실제 실효 최대 할인율(%)을 복리/단독 규칙에 따라 계산
+ * - 단독(non_stackable): 개별 프로모션 중 최고 할인율 1개만 적용
+ * - 중복 가능(stackable): 복리 적용 1 - Π(1 - d_i/100)
+ * - 최종 실효 최대 할인율 = max(단독 최고치, 중복 가능 복리 합산치)
+ */
+export function computeChannelEffectiveMaxDiscount(promos: PromoAdCampaignItem[]): number {
+    if (!promos.length) return 0;
+
+    let maxStandalone = 0;
+    let stackMultiplier = 1;
+    let hasStackable = false;
+
+    for (const p of promos) {
+        const baseRate = Math.max(0, Math.min(100, Number(p.discountRate) || 0));
+        const rule = parseStackingRule(p.note);
+        const effRate = rule.effectiveOverridePct !== null ? rule.effectiveOverridePct : baseRate;
+
+        if (rule.mode === 'stackable') {
+            hasStackable = true;
+            stackMultiplier *= 1 - baseRate / 100;
+            if (rule.effectiveOverridePct !== null && rule.effectiveOverridePct > maxStandalone) {
+                maxStandalone = rule.effectiveOverridePct;
+            }
+        } else {
+            if (effRate > maxStandalone) {
+                maxStandalone = effRate;
+            }
+        }
+    }
+
+    const compoundedStackPct = hasStackable ? (1 - stackMultiplier) * 100 : 0;
+    return Math.round(Math.max(maxStandalone, compoundedStackPct) * 10) / 10;
+}
 
 export interface OtaOfficialStats {
     periodLabel: string;
@@ -43,7 +100,11 @@ export function parseOtaOfficialStats(note?: string | null): OtaOfficialStats | 
 
 export function stripOtaStatsTag(note?: string | null): string {
     if (!note) return '';
-    return note.replace(/\[OTA실적:[^\]]+\]/g, '').trim();
+    return note
+        .replace(/\[OTA실적:[^\]]+\]/g, '')
+        .replace(/\[중복:[^\]]+\]/g, '')
+        .replace(/\[실효할인:[^\]]+\]/g, '')
+        .trim();
 }
 
 export const PROMO_SUB_TYPE_META: Record<string, { label: string; short: string; icon: string }> = {
@@ -468,24 +529,24 @@ export function buildPropertyActiveMatrix(
         const activePromotions = activeList.filter((c) => c.campaignKind === 'promotion');
         const activeAds = activeList.filter((c) => c.campaignKind === 'ad');
 
-        // 채널별로 겹쳐진 프로모션 할인율 최대 합산 계산 (중복 할인 경고용)
-        const byChannelDiscount = new Map<number, number>();
+        // 채널별 중복/비중복 규칙을 반영한 실제 실효 최대 할인율 계산 (단순 합산 오류 방지)
+        const byChannelPromos = new Map<number, PromoAdCampaignItem[]>();
         for (const p of activePromotions) {
-            const rate = Number(p.discountRate) || 0;
-            if (p.apiSourceId === 0) {
-                for (const ch of [46, 19, 17, 53, 14]) {
-                    byChannelDiscount.set(ch, (byChannelDiscount.get(ch) || 0) + rate);
-                }
-            } else {
-                byChannelDiscount.set(
-                    p.apiSourceId,
-                    (byChannelDiscount.get(p.apiSourceId) || 0) + rate
-                );
+            const targetChannels = p.apiSourceId === 0 ? [46, 19, 17, 53, 14] : [p.apiSourceId];
+            for (const ch of targetChannels) {
+                const list = byChannelPromos.get(ch) || [];
+                list.push(p);
+                byChannelPromos.set(ch, list);
             }
         }
-        const maxStackedDiscountPct = Math.round(
-            Math.max(0, ...Array.from(byChannelDiscount.values())) * 10
-        ) / 10;
+
+        let maxStackedDiscountPct = 0;
+        for (const list of byChannelPromos.values()) {
+            const eff = computeChannelEffectiveMaxDiscount(list);
+            if (eff > maxStackedDiscountPct) {
+                maxStackedDiscountPct = eff;
+            }
+        }
 
         const totalCpbAddPct =
             Math.round(
@@ -500,7 +561,7 @@ export function buildPropertyActiveMatrix(
             activePromotions,
             activeAds,
             maxStackedDiscountPct,
-            hasStackWarning: maxStackedDiscountPct >= 25,
+            hasStackWarning: maxStackedDiscountPct > 32,
             totalCpbAddPct,
         };
     });

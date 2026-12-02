@@ -7,8 +7,11 @@ import type { CampaignKind, CampaignStatus, PromoAdCampaignItem } from '../../ap
 import {
     AD_SUB_TYPE_META,
     OTA_CHANNEL_OPTIONS,
+    parseStackingRule,
     PROMO_SUB_TYPE_META,
     PROPERTY_FILTER_OPTIONS,
+    StackingMode,
+    stripOtaStatsTag,
 } from '../../utils/promotionAnalytics';
 
 export interface CampaignFormSubmitData {
@@ -88,7 +91,10 @@ export default function CampaignFormModal({
     const [stayStartDate, setStayStartDate] = useState<string>(initialCampaign?.stayStartDate || '');
     const [stayEndDate, setStayEndDate] = useState<string>(initialCampaign?.stayEndDate || '');
     const [status, setStatus] = useState<CampaignStatus>(initialCampaign?.status || 'active');
-    const [note, setNote] = useState<string>(initialCampaign?.note || '');
+    const [stackingMode, setStackingMode] = useState<StackingMode>(
+        () => parseStackingRule(initialCampaign?.note).mode
+    );
+    const [note, setNote] = useState<string>(() => stripOtaStatsTag(initialCampaign?.note));
 
     const [isSaving, setIsSaving] = useState<boolean>(false);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -131,6 +137,18 @@ export default function CampaignFormModal({
 
         setIsSaving(true);
         try {
+            // 기존 [OTA실적:...] / [실효할인:...] 메타 태그는 보존하면서 [중복:가능/단독] 태그 반영
+            const preservedMetaTags = (initialCampaign?.note || '')
+                .match(/\[(OTA실적|실효할인):[^\]]+\]/g)
+                ?.join(' ') || '';
+            const stackTag =
+                campaignKind === 'promotion'
+                    ? stackingMode === 'stackable'
+                        ? '[중복:가능]'
+                        : '[중복:단독]'
+                    : '';
+            const finalNote = [note.trim(), stackTag, preservedMetaTags].filter(Boolean).join(' ');
+
             const res = await onSubmit({
                 id: initialCampaign?.id,
                 campaignKind,
@@ -156,7 +174,7 @@ export default function CampaignFormModal({
                 stayStartDate: stayStartDate || null,
                 stayEndDate: stayEndDate || null,
                 status,
-                note: note.trim(),
+                note: finalNote,
             });
 
             if (res.success) {
@@ -350,22 +368,37 @@ export default function CampaignFormModal({
 
                     {/* 동적 수치 입력 (할인율 % / CPB % / CPC 단가 / 예산) */}
                     {campaignKind === 'promotion' ? (
-                        <div className="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/60">
-                            <label className="block text-[11px] font-black text-blue-900 dark:text-blue-200 mb-1">
-                                할인율 (%)
-                            </label>
-                            <div className="flex items-center gap-2">
-                                <input
-                                    type="number"
-                                    step="0.5"
-                                    min={0}
-                                    max={100}
-                                    placeholder="예: 10"
-                                    value={discountRate}
-                                    onChange={(e) => setDiscountRate(e.target.value)}
-                                    className="w-32 min-h-[38px] px-3 py-1.5 text-sm font-black font-mono rounded-lg border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100"
-                                />
-                                <span className="text-xs font-bold text-blue-800 dark:text-blue-300">% 할인</span>
+                        <div className="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/60 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                                <label className="block text-[11px] font-black text-blue-900 dark:text-blue-200 mb-1">
+                                    할인율 (%)
+                                </label>
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        type="number"
+                                        step="0.5"
+                                        min={0}
+                                        max={100}
+                                        placeholder="예: 10"
+                                        value={discountRate}
+                                        onChange={(e) => setDiscountRate(e.target.value)}
+                                        className="w-28 min-h-[38px] px-3 py-1.5 text-sm font-black font-mono rounded-lg border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100"
+                                    />
+                                    <span className="text-xs font-bold text-blue-800 dark:text-blue-300">% 할인</span>
+                                </div>
+                            </div>
+                            <div>
+                                <label className="block text-[11px] font-black text-blue-900 dark:text-blue-200 mb-1">
+                                    타 프로모션 중복 적용 여부
+                                </label>
+                                <select
+                                    value={stackingMode}
+                                    onChange={(e) => setStackingMode(e.target.value as StackingMode)}
+                                    className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100"
+                                >
+                                    <option value="non_stackable">단독 적용 (비중복 · 최고 1개만 적용)</option>
+                                    <option value="stackable">중복 가능 (타 프로모션과 복리 합산)</option>
+                                </select>
                             </div>
                         </div>
                     ) : (
