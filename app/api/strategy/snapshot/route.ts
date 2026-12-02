@@ -2,6 +2,7 @@ import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { captureDailyInventorySnapshot, isMissingStrategyTableError } from '@/app/utils/inventorySnapshot';
+import { computeSnapshotDiff, SnapshotComparableRow } from '@/app/utils/snapshotDiff';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -37,21 +38,29 @@ export async function GET(request: Request) {
             throw error;
         }
 
-        const rows = (data || []) as Array<{ snapshot_date: string } & Record<string, unknown>>;
+        const rows = (data || []) as Array<SnapshotComparableRow & Record<string, unknown>>;
         const dateCounts = new Map<string, number>();
         for (const r of rows) {
             dateCounts.set(r.snapshot_date, (dateCounts.get(r.snapshot_date) || 0) + 1);
         }
 
-        const latestDate = rows[0]?.snapshot_date || null;
+        const uniqueDates = Array.from(dateCounts.keys());
+        const latestDate = uniqueDates[0] || null;
+        const prevDate = uniqueDates[1] || null;
         const latestRows = latestDate ? rows.filter((r) => r.snapshot_date === latestDate) : [];
+        const prevRows = prevDate ? rows.filter((r) => r.snapshot_date === prevDate) : [];
+        const diffReport = latestRows.length > 0 && prevRows.length > 0
+            ? computeSnapshotDiff(prevRows, latestRows)
+            : null;
 
         return NextResponse.json({
             success: true,
             tableReady: true,
             latestDate,
+            prevDate,
             dates: Array.from(dateCounts.entries()).map(([date, count]) => ({ date, count })),
             latestRows,
+            diffReport,
         });
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : '스냅샷 조회 실패';
