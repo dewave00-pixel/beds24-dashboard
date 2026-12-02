@@ -25,6 +25,7 @@ import AppSidebar from '../components/layout/AppSidebar';
 import type { StrategyEventItem, StrategySourceType } from '../api/strategy/route';
 import type { OperatingExpenseItem } from '../api/expenses/route';
 import type { PromoAdCampaignItem } from '../api/promotions/route';
+import type { SnapshotDiffReport } from '../utils/snapshotDiff';
 
 interface SnapshotSummaryRow {
     snapshot_date: string;
@@ -122,6 +123,7 @@ export default function StrategyPage() {
     const [expenses, setExpenses] = useState<OperatingExpenseItem[]>([]);
     const [snapshotDates, setSnapshotDates] = useState<{ date: string; count: number }[]>([]);
     const [latestSnapshots, setLatestSnapshots] = useState<SnapshotSummaryRow[]>([]);
+    const [snapshotDiff, setSnapshotDiff] = useState<SnapshotDiffReport | null>(null);
     const [snapshotTableReady, setSnapshotTableReady] = useState<boolean>(true);
     const [promoCampaigns, setPromoCampaigns] = useState<PromoAdCampaignItem[]>([]);
 
@@ -182,6 +184,7 @@ export default function StrategyPage() {
                 setSnapshotTableReady(Boolean(snapData.tableReady));
                 setSnapshotDates(Array.isArray(snapData.dates) ? snapData.dates : []);
                 setLatestSnapshots(Array.isArray(snapData.latestRows) ? snapData.latestRows : []);
+                setSnapshotDiff(snapData.diffReport || null);
             }
         } catch (err) {
             console.error('전략 분석 데이터 조회 실패:', err);
@@ -921,6 +924,142 @@ export default function StrategyPage() {
                         ) : (
                             <div className="py-6 text-center text-xs font-bold text-gray-400 dark:text-slate-500 bg-gray-50 dark:bg-slate-800/40 rounded-xl border border-dashed border-gray-200 dark:border-slate-800">
                                 아직 저장된 스냅샷이 없습니다. 상단 [📸 지금 90일 스냅샷 수집] 버튼을 눌러 첫 스냅샷을 저장해 보세요.
+                            </div>
+                        )}
+
+                        {/* 직전 스냅샷 vs 최신 스냅샷 자동 변동 감지 리포트 */}
+                        {snapshotDiff && (
+                            <div className="mt-2 pt-3 border-t border-gray-200 dark:border-slate-800 flex flex-col gap-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <span className="text-xs font-black text-indigo-700 dark:text-indigo-300">
+                                            🔍 가격·최소박수 자동 변동 감지 ({snapshotDiff.prevDate} → {snapshotDiff.currDate})
+                                        </span>
+                                        <span
+                                            className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                                                snapshotDiff.isSignificant
+                                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                                                    : 'bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-slate-400 border-gray-200 dark:border-slate-700'
+                                            }`}
+                                        >
+                                            {snapshotDiff.isSignificant
+                                                ? '✅ 유의미한 룰/가격 변동 감지 (이력 자동 기록 대상)'
+                                                : '정상 범위 변동'}
+                                        </span>
+                                    </div>
+                                    <span className="text-[11px] font-mono font-bold text-gray-500 dark:text-slate-400">
+                                        동일 날짜 대조 {snapshotDiff.matchedCells}건 · 전체 평균{' '}
+                                        <strong
+                                            className={
+                                                snapshotDiff.overallAvgDiffPct >= 0
+                                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                                    : 'text-rose-600 dark:text-rose-400'
+                                            }
+                                        >
+                                            {snapshotDiff.overallAvgDiffPct >= 0 ? '+' : ''}
+                                            {snapshotDiff.overallAvgDiffPct}% (
+                                            {snapshotDiff.overallAvgDiffWon >= 0 ? '+' : ''}₩
+                                            {snapshotDiff.overallAvgDiffWon.toLocaleString()})
+                                        </strong>
+                                    </span>
+                                </div>
+
+                                <div className="p-2.5 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 text-xs font-bold text-indigo-900 dark:text-indigo-200">
+                                    {snapshotDiff.detectedPatternTitle}
+                                </div>
+
+                                {/* 리드타임 구간별 가격·최소박수 변동 표 */}
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-xs text-left border-collapse">
+                                        <thead>
+                                            <tr className="border-b border-gray-200 dark:border-slate-800 text-[11px] text-gray-500 dark:text-slate-400">
+                                                <th className="py-1.5 pr-3 font-bold">리드타임 구간</th>
+                                                <th className="py-1.5 pr-3 font-bold text-right">이전 평균가</th>
+                                                <th className="py-1.5 pr-3 font-bold text-right">현재 평균가</th>
+                                                <th className="py-1.5 pr-3 font-bold text-right">변동폭</th>
+                                                <th className="py-1.5 pr-3 font-bold text-right">상승/하락 셀</th>
+                                                <th className="py-1.5 font-bold text-right">최소박수 변경</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {snapshotDiff.leadBuckets.map((b) => (
+                                                <tr
+                                                    key={b.key}
+                                                    className={`border-b border-gray-100 dark:border-slate-800/70 ${
+                                                        Math.abs(b.avgDiffPct) >= 3
+                                                            ? 'bg-amber-50/50 dark:bg-amber-950/20'
+                                                            : ''
+                                                    }`}
+                                                >
+                                                    <td className="py-1.5 pr-3 font-bold text-gray-800 dark:text-slate-200">
+                                                        {b.label}
+                                                    </td>
+                                                    <td className="py-1.5 pr-3 text-right font-mono text-gray-500 dark:text-slate-400">
+                                                        ₩{b.prevAvgPrice.toLocaleString()}
+                                                    </td>
+                                                    <td className="py-1.5 pr-3 text-right font-mono font-bold text-gray-900 dark:text-slate-100">
+                                                        ₩{b.currAvgPrice.toLocaleString()}
+                                                    </td>
+                                                    <td
+                                                        className={`py-1.5 pr-3 text-right font-mono font-black ${
+                                                            b.avgDiffPct > 0
+                                                                ? 'text-emerald-600 dark:text-emerald-400'
+                                                                : b.avgDiffPct < 0
+                                                                  ? 'text-rose-600 dark:text-rose-400'
+                                                                  : 'text-gray-400'
+                                                        }`}
+                                                    >
+                                                        {b.avgDiffPct >= 0 ? '+' : ''}
+                                                        {b.avgDiffPct}% ({b.avgDiffWon >= 0 ? '+' : ''}₩
+                                                        {b.avgDiffWon.toLocaleString()})
+                                                    </td>
+                                                    <td className="py-1.5 pr-3 text-right font-mono text-[11px]">
+                                                        <span className="text-emerald-600 dark:text-emerald-400">
+                                                            ▲{b.priceUpCount}
+                                                        </span>{' '}
+                                                        /{' '}
+                                                        <span className="text-rose-600 dark:text-rose-400">
+                                                            ▼{b.priceDownCount}
+                                                        </span>
+                                                    </td>
+                                                    <td className="py-1.5 text-right font-mono text-[11px] text-gray-600 dark:text-slate-300">
+                                                        {b.minStayOpenedCount + b.minStayRestrictedCount > 0
+                                                            ? `1박오픈 ${b.minStayOpenedCount} / 제한 ${b.minStayRestrictedCount}`
+                                                            : '-'}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                {/* 건물별 변동 요약 */}
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+                                    {snapshotDiff.propertyDiffs.map((p) => (
+                                        <div
+                                            key={p.propName}
+                                            className="p-2.5 rounded-xl bg-gray-50 dark:bg-slate-800/50 border border-gray-200 dark:border-slate-800"
+                                        >
+                                            <div className="font-sans font-black text-gray-800 dark:text-slate-200">
+                                                {p.propName}
+                                            </div>
+                                            <div
+                                                className={`text-sm font-black mt-0.5 ${
+                                                    p.avgDiffPct >= 0
+                                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                                        : 'text-rose-600 dark:text-rose-400'
+                                                }`}
+                                            >
+                                                {p.avgDiffPct >= 0 ? '+' : ''}
+                                                {p.avgDiffPct}%
+                                            </div>
+                                            <div className="text-[10px] text-gray-500 dark:text-slate-400">
+                                                D+16~30: {p.d16_30DiffPct >= 0 ? '+' : ''}
+                                                {p.d16_30DiffPct}%
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
                             </div>
                         )}
                     </section>
