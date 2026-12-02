@@ -685,7 +685,7 @@ export default function PromotionsPage() {
                                                 🏢 숙소별 현재 적용 중인 프로모션 · 유료광고 현황
                                             </h2>
                                             <span className="text-[11px] text-gray-500 dark:text-slate-400 font-medium">
-                                                오늘({todayStr}) 기준 · 중복 할인 25% 이상 시 주의 배지 표시
+                                                오늘({todayStr}) 기준 · 중복/비중복 복리 규칙 반영 (30% 초과 시 주의 배지)
                                             </span>
                                         </div>
 
@@ -705,9 +705,17 @@ export default function PromotionsPage() {
                                                             </span>
                                                         </div>
                                                         <div className="flex items-center gap-1.5">
-                                                            {prop.hasStackWarning && (
-                                                                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
-                                                                    ⚠️ 중복할인 최대 {prop.maxStackedDiscountPct}%
+                                                            {prop.maxStackedDiscountPct > 0 && (
+                                                                <span
+                                                                    className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                                                                        prop.hasStackWarning
+                                                                            ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                                                                            : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                                                    }`}
+                                                                >
+                                                                    {prop.hasStackWarning
+                                                                        ? `⚠️ 실효 최대 ${prop.maxStackedDiscountPct}% (30% 초과)`
+                                                                        : `✅ 실효 최대 ${prop.maxStackedDiscountPct}%`}
                                                                 </span>
                                                             )}
                                                             {prop.totalCpbAddPct > 0 && (
