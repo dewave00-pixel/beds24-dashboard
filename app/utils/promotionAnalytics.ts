@@ -10,6 +10,41 @@ import { addDaysToDateStr, getKSTTodayStr } from './dateUtils';
 import type { PromoAdCampaignItem } from '../api/promotions/route';
 
 export type MetricBasisMode = 'booking' | 'stay';
+export type CompareWindowOption = '14d' | '30d' | 'all';
+
+export interface OtaOfficialStats {
+    periodLabel: string;
+    bookingsLabel: string;
+    nightsLabel: string;
+    revenueLabel: string;
+    revenueNum: number;
+    cleanNote: string;
+}
+
+/**
+ * 캠페인 note 내의 [OTA실적:기간|예약 N건|M박|₩금액] 구조화 태그를 파싱합니다.
+ */
+export function parseOtaOfficialStats(note?: string | null): OtaOfficialStats | null {
+    if (!note) return null;
+    const match = note.match(/\[OTA실적:([^|]+)\|([^|]+)\|([^|]+)\|([^\]]+)\]/);
+    if (!match) return null;
+    const revenueRaw = match[4].trim();
+    const revenueNum = parseInt(revenueRaw.replace(/[^0-9]/g, ''), 10) || 0;
+    const cleanNote = note.replace(match[0], '').trim();
+    return {
+        periodLabel: match[1].trim(),
+        bookingsLabel: match[2].trim(),
+        nightsLabel: match[3].trim(),
+        revenueLabel: revenueRaw,
+        revenueNum,
+        cleanNote,
+    };
+}
+
+export function stripOtaStatsTag(note?: string | null): string {
+    if (!note) return '';
+    return note.replace(/\[OTA실적:[^\]]+\]/g, '').trim();
+}
 
 export const PROMO_SUB_TYPE_META: Record<string, { label: string; short: string; icon: string }> = {
     early_bird: { label: '얼리버드 할인', short: '얼리버드', icon: '🐦' },
@@ -266,7 +301,8 @@ export function evaluateCampaignPerformance(
     campaign: PromoAdCampaignItem,
     bookings: Booking[],
     adCharges: OtaAdCharge[],
-    mode: MetricBasisMode
+    mode: MetricBasisMode,
+    windowOption: CompareWindowOption = '14d'
 ): CampaignPerformanceReport {
     const todayStr = getKSTTodayStr();
 
@@ -277,11 +313,26 @@ export function evaluateCampaignPerformance(
         mode === 'stay' && campaign.stayEndDate
             ? campaign.stayEndDate
             : campaign.endDate || todayStr;
-    const effectiveEnd = rawEnd > todayStr && mode === 'booking' ? todayStr : rawEnd;
+    const cappedEnd = rawEnd > todayStr && mode === 'booking' ? todayStr : rawEnd;
+
+    // 비교 구간 옵션(시작 전후 14일 / 30일 / 전체 기간)에 따라 During 종료일 결정
+    let effectiveEnd = cappedEnd;
+    if (windowOption === '14d') {
+        const plus13 = addDaysToDateStr(effectiveStart, 13);
+        if (plus13 < effectiveEnd) effectiveEnd = plus13;
+    } else if (windowOption === '30d') {
+        const plus29 = addDaysToDateStr(effectiveStart, 29);
+        if (plus29 < effectiveEnd) effectiveEnd = plus29;
+    }
 
     const isFuture = effectiveStart > todayStr && mode === 'booking';
     const duringDays = isFuture ? 0 : Math.max(1, diffDaysUTC(effectiveStart, effectiveEnd) + 1);
-    const compareSpan = Math.min(30, Math.max(7, duringDays || 14));
+    const compareSpan =
+        windowOption === '14d'
+            ? 14
+            : windowOption === '30d'
+              ? 30
+              : Math.min(90, Math.max(7, duringDays || 14));
 
     const beforeEnd = addDaysToDateStr(effectiveStart, -1);
     const beforeStart = addDaysToDateStr(beforeEnd, -(compareSpan - 1));
@@ -575,4 +626,82 @@ export function buildMonthlyCalendarMetrics(
     }
 
     return result;
+}
+
+export interface OtaChannelSummaryItem {
+    apiSourceId: number;
+    channelName: string;
+    color: string;
+    totalCampaigns: number;
+    activePromos: number;
+    activeAds: number;
+    officialPromoRevenue: number;
+    avgOccDiffPctPoint: number;
+    avgRevParDiffPct: number;
+    avgChannelPickupDiffPct: number;
+    evaluatedCount: number;
+}
+
+export const MAIN_OTA_CHANNELS = [
+    { id: 19, name: 'Booking.com', color: '#2563eb' },
+    { id: 17, name: 'Agoda', color: '#9333ea' },
+    { id: 53, name: 'Trip.com', color: '#eab308' },
+    { id: 14, name: 'Expedia', color: '#475569' },
+    { id: 46, name: 'Airbnb', color: '#16a34a' },
+];
+
+export function buildOtaChannelSummary(
+    campaigns: PromoAdCampaignItem[],
+    reportsMap: Map<string, CampaignPerformanceReport>
+): OtaChannelSummaryItem[] {
+    return MAIN_OTA_CHANNELS.filter((ch) =>
+        campaigns.some((c) => Number(c.apiSourceId) === ch.id)
+    ).map((ch) => {
+        const list = campaigns.filter((c) => Number(c.apiSourceId) === ch.id);
+        const activePromos = list.filter((c) => c.campaignKind === 'promotion' && c.status === 'active').length;
+        const activeAds = list.filter((c) => c.campaignKind === 'ad' && c.status === 'active').length;
+
+        let officialPromoRevenue = 0;
+        for (const c of list) {
+            const st = parseOtaOfficialStats(c.note);
+            if (st) officialPromoRevenue += st.revenueNum;
+        }
+
+        const evalReports = list
+            .map((c) => reportsMap.get(c.id))
+            .filter((r): r is CampaignPerformanceReport => Boolean(r && r.verdict !== 'pending'));
+
+        const avgOcc =
+            evalReports.length > 0
+                ? Math.round(
+                      (evalReports.reduce((s, r) => s + r.occDiffPctPoint, 0) / evalReports.length) * 10
+                  ) / 10
+                : 0;
+        const avgRevPar =
+            evalReports.length > 0
+                ? Math.round(
+                      (evalReports.reduce((s, r) => s + r.revParDiffPct, 0) / evalReports.length) * 10
+                  ) / 10
+                : 0;
+        const avgPickup =
+            evalReports.length > 0
+                ? Math.round(
+                      (evalReports.reduce((s, r) => s + r.channelPickupDiffPct, 0) / evalReports.length) * 10
+                  ) / 10
+                : 0;
+
+        return {
+            apiSourceId: ch.id,
+            channelName: ch.name,
+            color: ch.color,
+            totalCampaigns: list.length,
+            activePromos,
+            activeAds,
+            officialPromoRevenue,
+            avgOccDiffPctPoint: avgOcc,
+            avgRevParDiffPct: avgRevPar,
+            avgChannelPickupDiffPct: avgPickup,
+            evaluatedCount: evalReports.length,
+        };
+    });
 }
