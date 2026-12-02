@@ -11,11 +11,14 @@ import { getKSTTodayStr } from '../utils/dateUtils';
 import type { CampaignKind, CampaignStatus, PromoAdCampaignItem } from '../api/promotions/route';
 import {
     buildMonthlyCalendarMetrics,
+    buildOtaChannelSummary,
     buildPropertyActiveMatrix,
     CampaignPerformanceReport,
+    CompareWindowOption,
     evaluateCampaignPerformance,
     formatCampaignBadgeText,
     getChannelDisplayName,
+    MAIN_OTA_CHANNELS,
     MetricBasisMode,
     OTA_CHANNEL_OPTIONS,
     PROPERTY_FILTER_OPTIONS,
@@ -76,6 +79,7 @@ export default function PromotionsPage() {
     const [propertyFilter, setPropertyFilter] = useState<string>('all');
     const [channelFilter, setChannelFilter] = useState<number>(0);
     const [metricMode, setMetricMode] = useState<MetricBasisMode>('booking');
+    const [compareWindow, setCompareWindow] = useState<CompareWindowOption>('14d');
     const [yearMonth, setYearMonth] = useState<string>(() => todayStr.slice(0, 7));
 
     // 모달 상태
@@ -149,19 +153,36 @@ export default function PromotionsPage() {
         });
     }, [campaigns, propertyFilter, channelFilter]);
 
-    // 캠페인별 성과 리포트 계산
+    // 전체 캠페인 성과 리포트 계산 (OTA 요약 카드 + 필터 뷰 공용)
+    const allReportsMap = useMemo(() => {
+        const map = new Map<string, CampaignPerformanceReport>();
+        for (const c of campaigns) {
+            map.set(c.id, evaluateCampaignPerformance(c, bookings, adCharges, metricMode, compareWindow));
+        }
+        return map;
+    }, [campaigns, bookings, adCharges, metricMode, compareWindow]);
+
     const reportsMap = useMemo(() => {
         const map = new Map<string, CampaignPerformanceReport>();
         for (const c of filteredCampaigns) {
-            map.set(c.id, evaluateCampaignPerformance(c, bookings, adCharges, metricMode));
+            const rep = allReportsMap.get(c.id);
+            if (rep) map.set(c.id, rep);
         }
         return map;
-    }, [filteredCampaigns, bookings, adCharges, metricMode]);
+    }, [filteredCampaigns, allReportsMap]);
 
-    // 숙소별 현재 활성 프로모션·광고 매트릭스
+    // OTA 채널별 현황·성과 요약 (전체 캠페인 기준, 숙소 필터 반영)
+    const otaChannelSummary = useMemo(() => {
+        const propScoped = campaigns.filter(
+            (c) => propertyFilter === 'all' || c.propertyName === 'all' || c.propertyName === propertyFilter
+        );
+        return buildOtaChannelSummary(propScoped, allReportsMap);
+    }, [campaigns, propertyFilter, allReportsMap]);
+
+    // 숙소별 현재 활성 프로모션·광고 매트릭스 (선택한 OTA 채널 필터 반영)
     const propertyMatrix = useMemo(
-        () => buildPropertyActiveMatrix(campaigns, todayStr),
-        [campaigns, todayStr]
+        () => buildPropertyActiveMatrix(filteredCampaigns, todayStr),
+        [filteredCampaigns, todayStr]
     );
 
     // 월간 캘린더 일자별 지표
@@ -415,7 +436,7 @@ export default function PromotionsPage() {
                             ))}
                         </div>
 
-                        {/* 숙소 + 채널 + 성과 기준 필터 */}
+                        {/* 숙소 + 새로고침 */}
                         <div className="flex flex-wrap items-center gap-2">
                             <select
                                 value={propertyFilter}
@@ -428,17 +449,6 @@ export default function PromotionsPage() {
                                     </option>
                                 ))}
                             </select>
-                            <select
-                                value={channelFilter}
-                                onChange={(e) => setChannelFilter(Number(e.target.value))}
-                                className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-800 dark:text-slate-200"
-                            >
-                                {OTA_CHANNEL_OPTIONS.map((ch) => (
-                                    <option key={ch.id} value={ch.id}>
-                                        🌐 {ch.name}
-                                    </option>
-                                ))}
-                            </select>
                             <button
                                 type="button"
                                 onClick={fetchAll}
@@ -448,6 +458,46 @@ export default function PromotionsPage() {
                                 🔄
                             </button>
                         </div>
+                    </div>
+
+                    {/* 🌐 OTA 채널별 빠른 분류 칩 바 */}
+                    <div className="flex flex-wrap items-center gap-1.5 mt-2.5 pt-2 border-t border-gray-100 dark:border-slate-800/80">
+                        <button
+                            type="button"
+                            onClick={() => setChannelFilter(0)}
+                            className={`px-3 py-1 rounded-full text-xs font-black transition cursor-pointer border ${
+                                channelFilter === 0
+                                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
+                                    : 'bg-white dark:bg-slate-800 text-gray-600 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-700'
+                            }`}
+                        >
+                            🌐 전체 OTA ({campaigns.length})
+                        </button>
+                        {MAIN_OTA_CHANNELS.map((ch) => {
+                            const cnt = campaigns.filter((c) => Number(c.apiSourceId) === ch.id).length;
+                            if (cnt === 0) return null;
+                            const isSelected = channelFilter === ch.id;
+                            return (
+                                <button
+                                    key={ch.id}
+                                    type="button"
+                                    onClick={() => setChannelFilter(isSelected ? 0 : ch.id)}
+                                    className={`px-3 py-1 rounded-full text-xs font-black transition cursor-pointer border flex items-center gap-1.5 ${
+                                        isSelected
+                                            ? 'text-white border-transparent shadow-xs'
+                                            : 'bg-white dark:bg-slate-800 text-gray-700 dark:text-slate-200 border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-700'
+                                    }`}
+                                    style={isSelected ? { backgroundColor: ch.color } : undefined}
+                                >
+                                    <span
+                                        className="w-2 h-2 rounded-full shrink-0"
+                                        style={{ backgroundColor: isSelected ? '#ffffff' : ch.color }}
+                                    />
+                                    <span>{ch.name}</span>
+                                    <span className="opacity-80 font-mono">({cnt})</span>
+                                </button>
+                            );
+                        })}
                     </div>
                 </header>
 
@@ -547,6 +597,86 @@ export default function PromotionsPage() {
                                             </div>
                                         </div>
                                     </div>
+
+                                    {/* 1.5 OTA 채널별 프로모션·광고 요약 카드 */}
+                                    {otaChannelSummary.length > 0 && (
+                                        <section className="flex flex-col gap-2.5">
+                                            <div className="flex items-center justify-between">
+                                                <h2 className="text-sm font-black text-gray-900 dark:text-slate-100">
+                                                    🌐 OTA 채널별 프로모션 · 광고 현황 (클릭하여 채널별 필터)
+                                                </h2>
+                                                <span className="text-[11px] text-gray-500 dark:text-slate-400 font-medium">
+                                                    OTA 콘솔 공식 프로모션 매출 합계 + 시작일 전후 평균 변화
+                                                </span>
+                                            </div>
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                                                {otaChannelSummary.map((ota) => {
+                                                    const isSelected = channelFilter === ota.apiSourceId;
+                                                    return (
+                                                        <button
+                                                            key={ota.apiSourceId}
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setChannelFilter(isSelected ? 0 : ota.apiSourceId)
+                                                            }
+                                                            className={`text-left p-4 rounded-2xl border transition cursor-pointer flex flex-col gap-2 ${
+                                                                isSelected
+                                                                    ? 'bg-blue-50/70 dark:bg-blue-950/40 border-blue-500 ring-2 ring-blue-500/30'
+                                                                    : 'bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-800 hover:border-blue-400'
+                                                            }`}
+                                                        >
+                                                            <div className="flex items-center justify-between">
+                                                                <div className="flex items-center gap-2">
+                                                                    <span
+                                                                        className="w-3 h-3 rounded-full shrink-0"
+                                                                        style={{ backgroundColor: ota.color }}
+                                                                    />
+                                                                    <span className="text-sm font-black text-gray-900 dark:text-slate-100">
+                                                                        {ota.channelName}
+                                                                    </span>
+                                                                </div>
+                                                                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-300">
+                                                                    프로모션 {ota.activePromos} · 광고 {ota.activeAds}
+                                                                </span>
+                                                            </div>
+                                                            <div className="flex items-baseline justify-between pt-1">
+                                                                <span className="text-[10px] font-bold text-gray-500 dark:text-slate-400">
+                                                                    OTA 공식 프로모션 매출
+                                                                </span>
+                                                                <span className="text-sm font-black font-mono text-indigo-700 dark:text-indigo-300">
+                                                                    {ota.officialPromoRevenue > 0
+                                                                        ? `₩${Math.round(ota.officialPromoRevenue / 10000).toLocaleString()}만`
+                                                                        : '-'}
+                                                                </span>
+                                                            </div>
+                                                            <div className="flex items-center justify-between text-[11px] font-mono pt-1.5 border-t border-gray-100 dark:border-slate-800">
+                                                                <span
+                                                                    className={
+                                                                        ota.avgOccDiffPctPoint >= 0
+                                                                            ? 'text-emerald-600 dark:text-emerald-400 font-black'
+                                                                            : 'text-rose-600 dark:text-rose-400 font-black'
+                                                                    }
+                                                                >
+                                                                    가동률 {ota.avgOccDiffPctPoint >= 0 ? '+' : ''}
+                                                                    {ota.avgOccDiffPctPoint}%p
+                                                                </span>
+                                                                <span
+                                                                    className={
+                                                                        ota.avgRevParDiffPct >= 0
+                                                                            ? 'text-emerald-600 dark:text-emerald-400 font-black'
+                                                                            : 'text-rose-600 dark:text-rose-400 font-black'
+                                                                    }
+                                                                >
+                                                                    RevPAR {ota.avgRevParDiffPct >= 0 ? '+' : ''}
+                                                                    {ota.avgRevParDiffPct}%
+                                                                </span>
+                                                            </div>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </section>
+                                    )}
 
                                     {/* 2. 숙소별 현재 프로모션·광고 현황 매트릭스 */}
                                     <section className="flex flex-col gap-2.5">
@@ -849,6 +979,8 @@ export default function PromotionsPage() {
                                     reportsMap={reportsMap}
                                     metricMode={metricMode}
                                     onChangeMetricMode={setMetricMode}
+                                    compareWindow={compareWindow}
+                                    onChangeCompareWindow={setCompareWindow}
                                     onEditCampaign={(c) => {
                                         setEditingCampaign(c);
                                         setIsFormOpen(true);
