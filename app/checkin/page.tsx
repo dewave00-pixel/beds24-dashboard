@@ -159,6 +159,15 @@ interface TodayArrivalItem {
     numGuests: number;
     careSurvey?: CareSurveyInfo | null;
     checkinDetails?: CheckinGuestDetails | null;
+    cashPayments?: Array<{
+        paymentType: 'early' | 'late';
+        targetTime: string;
+        expectedAmount: number;
+        detectedAmount: number;
+        verifiedBy: string;
+        verifiedAt: string;
+        proofPaths: string[];
+    }>;
 }
 
 interface CheckinLogItem {
@@ -217,6 +226,45 @@ export default function CheckinManagementPage() {
     const [passportCheckOut, setPassportCheckOut] = useState<string | null>(null);
     const [passportError, setPassportError] = useState<string | null>(null);
     const [passportDeleting, setPassportDeleting] = useState(false);
+
+    // 현금 결제 증빙 2컷 열람 모달 상태
+    const [cashModal, setCashModal] = useState<{
+        bookingId: number;
+        guestName: string;
+        propertyName: string;
+        unitName: string;
+    } | null>(null);
+    const [cashModalLoading, setCashModalLoading] = useState(false);
+    const [cashModalRecords, setCashModalRecords] = useState<Array<{
+        id: string;
+        paymentType: 'early' | 'late';
+        targetTime: string;
+        expectedAmount: number;
+        detectedAmount: number;
+        verifiedBy: string;
+        verifiedAt: string;
+        images: Array<{ path: string; signedUrl: string }>;
+    }>>([]);
+
+    const openCashModal = useCallback(async (item: TodayArrivalItem) => {
+        setCashModal({
+            bookingId: item.bookingId,
+            guestName: item.guestName,
+            propertyName: item.propertyName,
+            unitName: item.unitName,
+        });
+        setCashModalLoading(true);
+        setCashModalRecords([]);
+        try {
+            const res = await fetch(`/api/checkin/cash-payment?bookingId=${item.bookingId}`);
+            const data = await res.json();
+            if (res.ok && data.success && Array.isArray(data.records)) {
+                setCashModalRecords(data.records);
+            }
+        } finally {
+            setCashModalLoading(false);
+        }
+    }, []);
 
     const openPassportModal = useCallback(async (item: TodayArrivalItem) => {
         setPassportModal({
@@ -1197,6 +1245,20 @@ export default function CheckinManagementPage() {
                                                                 예약 ID: #{item.bookingId}
                                                             </div>
                                                             {item.checkinDetails && renderCheckinDetailsBadges(item.checkinDetails, () => openPassportModal(item))}
+                                                            {item.cashPayments && item.cashPayments.length > 0 && (
+                                                                <div className="flex flex-wrap items-center gap-1 mt-1">
+                                                                    {item.cashPayments.map((cp, idx) => (
+                                                                        <button
+                                                                            key={`${cp.paymentType}-${cp.targetTime}-${idx}`}
+                                                                            type="button"
+                                                                            onClick={() => openCashModal(item)}
+                                                                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-black bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 cursor-pointer transition"
+                                                                        >
+                                                                            💵 {cp.paymentType === 'early' ? '얼리' : '레이트'} {cp.targetTime} ({Math.round(cp.expectedAmount / 1000)}k · {cp.verifiedBy === 'ADMIN_MANUAL' ? '수동' : 'AI확인'})
+                                                                        </button>
+                                                                    ))}
+                                                                </div>
+                                                            )}
                                                         </td>
 
                                                         {/* 채널 / 인원 */}
@@ -1316,6 +1378,20 @@ export default function CheckinManagementPage() {
                                                             #{item.bookingId} · {item.channel} · {item.numGuests}인
                                                         </span>
                                                         {item.checkinDetails && renderCheckinDetailsBadges(item.checkinDetails, () => openPassportModal(item))}
+                                                            {item.cashPayments && item.cashPayments.length > 0 && (
+                                                                <div className="flex flex-wrap items-center gap-1 mt-1">
+                                                                    {item.cashPayments.map((cp, idx) => (
+                                                                        <button
+                                                                            key={`${cp.paymentType}-${cp.targetTime}-${idx}`}
+                                                                            type="button"
+                                                                            onClick={() => openCashModal(item)}
+                                                                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-black bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 cursor-pointer transition"
+                                                                        >
+                                                                            💵 {cp.paymentType === 'early' ? '얼리' : '레이트'} {cp.targetTime} ({Math.round(cp.expectedAmount / 1000)}k · {cp.verifiedBy === 'ADMIN_MANUAL' ? '수동' : 'AI확인'})
+                                                                        </button>
+                                                                    ))}
+                                                                </div>
+                                                            )}
                                                     </div>
 
                                                     <div className="text-right shrink-0 flex flex-col items-end gap-1">
@@ -2173,6 +2249,74 @@ export default function CheckinManagementPage() {
                                 type="button"
                                 onClick={() => setPassportModal(null)}
                                 className="px-4 py-2 bg-gray-900 hover:bg-gray-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white dark:text-slate-200 rounded-xl text-xs font-black transition cursor-pointer"
+                            >
+                                닫기
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* 현금 결제 AI 증빙 2컷 열람 모달 */}
+            {cashModal && (
+                <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-5 shadow-2xl border border-gray-200 dark:border-slate-800 space-y-4 max-h-[90vh] overflow-y-auto">
+                        <div className="flex items-center justify-between border-b border-gray-100 dark:border-slate-800 pb-3">
+                            <div>
+                                <h3 className="text-sm sm:text-base font-black text-gray-900 dark:text-slate-100">
+                                    💵 Cash Box 현금 인증 증빙
+                                </h3>
+                                <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5">
+                                    {cashModal.guestName} · {cashModal.propertyName} {cashModal.unitName} (#{cashModal.bookingId})
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setCashModal(null)}
+                                className="text-gray-400 hover:text-gray-600 dark:hover:text-slate-200 font-black text-sm cursor-pointer p-1"
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        {cashModalLoading ? (
+                            <div className="py-10 text-center text-xs font-bold text-gray-500">
+                                증빙 사진을 불러오는 중...
+                            </div>
+                        ) : cashModalRecords.length === 0 ? (
+                            <div className="py-10 text-center text-xs font-bold text-gray-400">
+                                저장된 현금 인증 기록이 없습니다.
+                            </div>
+                        ) : (
+                            <div className="space-y-4">
+                                {cashModalRecords.map((rec) => (
+                                    <div key={rec.id} className="p-3 rounded-xl border border-gray-200 dark:border-slate-700 space-y-2.5">
+                                        <div className="flex items-center justify-between text-xs font-black">
+                                            <span className="text-emerald-700 dark:text-emerald-300">
+                                                {rec.paymentType === 'early' ? '얼리 체크인' : '레이트 체크아웃'} {rec.targetTime}
+                                            </span>
+                                            <span className="font-mono text-gray-900 dark:text-slate-100">
+                                                AI 인식 {rec.detectedAmount.toLocaleString()}원 / 기준 {rec.expectedAmount.toLocaleString()}원
+                                            </span>
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                            {rec.images.map((img, i) => (
+                                                <div key={img.path} className="rounded-lg overflow-hidden border border-gray-200 dark:border-slate-700 bg-gray-50">
+                                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                    <img src={img.signedUrl} alt={`Cash proof ${i + 1}`} className="w-full h-44 object-contain" />
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        <div className="pt-2 flex justify-end border-t border-gray-100 dark:border-slate-800">
+                            <button
+                                type="button"
+                                onClick={() => setCashModal(null)}
+                                className="px-4 py-2 bg-gray-900 hover:bg-gray-800 text-white rounded-xl text-xs font-black cursor-pointer"
                             >
                                 닫기
                             </button>

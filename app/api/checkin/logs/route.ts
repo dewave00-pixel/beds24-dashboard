@@ -75,6 +75,24 @@ export async function GET(request: Request) {
         });
 
         // 게스트 여정 / 체크인 세부 정보 매핑 (checkin_logs 기반)
+        const cashPaymentsMap: Record<number, any[]> = {};
+        matchedLogs.forEach((l) => {
+            if (l.booking_id && l.event_type === 'CASH_PAYMENT_VERIFIED') {
+                const meta = l.metadata || {};
+                if (meta.revoked === true) return;
+                if (!cashPaymentsMap[l.booking_id]) cashPaymentsMap[l.booking_id] = [];
+                cashPaymentsMap[l.booking_id].push({
+                    paymentType: meta.paymentType || 'early',
+                    targetTime: meta.targetTime || '',
+                    expectedAmount: Number(meta.expectedAmount || 0),
+                    detectedAmount: Number(meta.detectedAmount || 0),
+                    verifiedBy: meta.verifiedBy || 'AI',
+                    verifiedAt: meta.verifiedAt || l.created_at,
+                    proofPaths: Array.isArray(meta.proofPaths) ? meta.proofPaths : [],
+                });
+            }
+        });
+
         const checkinDetailsMap: Record<number, any> = {};
         matchedLogs.forEach((l) => {
             if (l.booking_id && l.event_type === 'CHECKIN_INFO_SUBMITTED') {
@@ -236,6 +254,7 @@ export async function GET(request: Request) {
                       }
                     : null,
                 checkinDetails,
+                cashPayments: cashPaymentsMap[b.id] || [],
             };
         });
 
