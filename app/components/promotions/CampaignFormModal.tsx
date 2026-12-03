@@ -137,9 +137,9 @@ export default function CampaignFormModal({
 
         setIsSaving(true);
         try {
-            // 기존 [OTA실적:...] / [실효할인:...] 메타 태그는 보존하면서 [중복:가능/단독] 태그 반영
+            // 기존 [OTA실적:...] / [실효할인:...] / [경고제외] 메타 태그는 보존하면서 [중복:가능/단독] 태그 반영
             const preservedMetaTags = (initialCampaign?.note || '')
-                .match(/\[(OTA실적|실효할인):[^\]]+\]/g)
+                .match(/\[(OTA실적|실효할인):[^\]]+\]|\[경고제외\]/g)
                 ?.join(' ') || '';
             const stackTag =
                 campaignKind === 'promotion'
