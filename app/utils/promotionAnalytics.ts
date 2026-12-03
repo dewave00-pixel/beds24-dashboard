@@ -16,20 +16,23 @@ export type StackingMode = 'non_stackable' | 'stackable';
 export interface StackingRuleInfo {
     mode: StackingMode;
     effectiveOverridePct: number | null; // 지니어스 중복 등 OTA 콘솔 명시 실효 할인율
+    ignoreWarning: boolean;              // 마크업(Multiplier) 반영으로 의도된 고할인(경고 제외)
     label: string;
 }
 
 /**
- * 캠페인 note에서 중복 적용 규칙([중복:가능] / [중복:단독]) 및 명시적 실효 할인율([실효할인:49.6%]) 파싱
+ * 캠페인 note에서 중복 적용 규칙([중복:가능] / [중복:단독]) 및 명시적 실효 할인율([실효할인:49.6%]), 경고 제외([경고제외]) 파싱
  */
 export function parseStackingRule(note?: string | null): StackingRuleInfo {
     const raw = note || '';
     const isStackable = raw.includes('[중복:가능]');
     const overrideMatch = raw.match(/\[실효할인:([0-9.]+)%\]/);
     const effectiveOverridePct = overrideMatch ? parseFloat(overrideMatch[1]) : null;
+    const ignoreWarning = raw.includes('[경고제외]');
     return {
         mode: isStackable ? 'stackable' : 'non_stackable',
         effectiveOverridePct: Number.isFinite(effectiveOverridePct) ? effectiveOverridePct : null,
+        ignoreWarning,
         label: isStackable ? '중복 가능' : '단독(비중복)',
     };
 }
@@ -104,6 +107,7 @@ export function stripOtaStatsTag(note?: string | null): string {
         .replace(/\[OTA실적:[^\]]+\]/g, '')
         .replace(/\[중복:[^\]]+\]/g, '')
         .replace(/\[실효할인:[^\]]+\]/g, '')
+        .replace(/\[경고제외\]/g, '')
         .trim();
 }
 
@@ -541,10 +545,16 @@ export function buildPropertyActiveMatrix(
         }
 
         let maxStackedDiscountPct = 0;
+        let maxWarnableDiscountPct = 0;
         for (const list of byChannelPromos.values()) {
             const eff = computeChannelEffectiveMaxDiscount(list);
             if (eff > maxStackedDiscountPct) {
                 maxStackedDiscountPct = eff;
+            }
+            const warnableList = list.filter((p) => !parseStackingRule(p.note).ignoreWarning);
+            const warnEff = computeChannelEffectiveMaxDiscount(warnableList);
+            if (warnEff > maxWarnableDiscountPct) {
+                maxWarnableDiscountPct = warnEff;
             }
         }
 
@@ -561,7 +571,7 @@ export function buildPropertyActiveMatrix(
             activePromotions,
             activeAds,
             maxStackedDiscountPct,
-            hasStackWarning: maxStackedDiscountPct > 32,
+            hasStackWarning: maxWarnableDiscountPct > 32,
             totalCpbAddPct,
         };
     });
