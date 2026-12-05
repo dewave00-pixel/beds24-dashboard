@@ -60,6 +60,8 @@ export interface CheckinGuestDetails {
     passportPaths?: string[];
     passportVerified?: boolean;
     passportDocumentType?: 'passport' | 'korean_id';
+    koreanFallbackRealName?: string;
+    koreanFallbackPhone?: string;
     submittedAt?: string;
 }
 
@@ -132,15 +134,19 @@ function renderCheckinDetailsBadges(
             )}
 
             {/* 7. 대표자 여권 / 신분증 확인 버튼 (Private Signed URL 열람) */}
-            {Array.isArray(details.passportPaths) && details.passportPaths.length > 0 && onOpenPassport && (
+            {Array.isArray(details.passportPaths) && details.passportPaths.length > 0 && onOpenPassport ? (
                 <button
                     type="button"
                     onClick={onOpenPassport}
                     className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-black bg-teal-50 hover:bg-teal-100 dark:bg-teal-950/60 dark:hover:bg-teal-900/60 text-teal-700 dark:text-teal-300 border border-teal-300 dark:border-teal-700 cursor-pointer transition"
                 >
-                    🪪 {details.passportDocumentType === 'korean_id' ? '신분증 확인' : '여권 확인'}
+                    🪪 {details.passportDocumentType === 'korean_id' ? '신분증 확인' : '여권 확인'}{details.passportPaths.length > 1 ? ` (${details.passportPaths.length}장)` : ''}
                 </button>
-            )}
+            ) : (details.koreanFallbackRealName || details.koreanFallbackPhone) ? (
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800">
+                    📱 실명인증 {[details.koreanFallbackRealName, details.koreanFallbackPhone].filter(Boolean).join(' · ')}
+                </span>
+            ) : null}
         </div>
     );
 }
